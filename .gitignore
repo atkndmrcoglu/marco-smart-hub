@@ -1,0 +1,55 @@
+# Operating System Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+.clang_complete
+.gcc-flags.json
+
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Android
+mobile_app/android/.gradle
+mobile_app/android/local.properties
+mobile_app/android/captures
+mobile_app/android/gradlew
+mobile_app/android/gradlew.bat
+
+# iOS
+mobile_app/ios/Pods/
+mobile_app/ios/.symlinks/
+mobile_app/ios/Flutter/Flutter.framework
+mobile_app/ios/Flutter/Flutter.podspec
+mobile_app/ios/Flutter/Generated.xcconfig
+mobile_app/ios/Flutter/app.framework
+mobile_app/ios/**/*.pbxuser
+mobile_app/ios/**/*.mode1v3
+mobile_app/ios/**/*.mode2v3
+mobile_app/ios/**/*.perspectivev3
+mobile_app/ios/**/*.moved-aside
+mobile_app/ios/**/DerivedData/
+
+# IDE / Editor
+.vscode/
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Secrets & Environment
+*.env
+*.pem
+*.key
