@@ -1,7 +1,10 @@
 #pragma once
 
 #include <Arduino.h>
-#include <NimBLEDevice.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
 #include "config.h"
 
 class BleProvisioning {
@@ -30,12 +33,12 @@ private:
     BleProvisioning();
     void setupGattServer();
 
-    NimBLEServer* _bleServer;
-    NimBLECharacteristic* _charSsid;
-    NimBLECharacteristic* _charPass;
-    NimBLECharacteristic* _charWifiStatus;
-    NimBLECharacteristic* _charDeviceState;
-    NimBLECharacteristic* _charCommand;
+    BLEServer* _bleServer;
+    BLECharacteristic* _charSsid;
+    BLECharacteristic* _charPass;
+    BLECharacteristic* _charWifiStatus;
+    BLECharacteristic* _charDeviceState;
+    BLECharacteristic* _charCommand;
 
     String _stagedSsid;
     String _stagedPassword;

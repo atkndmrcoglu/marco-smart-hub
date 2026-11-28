@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include <driver/i2s.h>
+#include <driver/i2s_std.h>
 #include "config.h"
 
 enum class ChimeType {
@@ -25,10 +25,12 @@ public:
 
 private:
     AudioOut();
+    void setupTx();
+    void teardownTx();
     void generateSineTone(uint32_t freqHz, uint32_t durationMs, float gain = 0.8f);
     void synthesizeSpeech(const String& text);
 
     bool _initialized;
     uint8_t _volumePercent; // 0 - 100
-    i2s_port_t _i2sPort;
+    i2s_chan_handle_t _txHandle;
 };
