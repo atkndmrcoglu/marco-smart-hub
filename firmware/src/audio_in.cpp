@@ -70,14 +70,14 @@ void AudioIn::startCapture() {
 }
 
 void AudioIn::stopCapture() {
-    if (_initialized && _isCapturing && _rxHandle) {
-        i2s_channel_disable(_rxHandle);
-        _isCapturing = false;
-    }
+    // Always-on microphone: never disable I2S RX while device is running
 }
 
 size_t AudioIn::readRawSamples(int16_t* buffer, size_t maxSamples) {
-    if (!_initialized || !_isCapturing || !_rxHandle) return 0;
+    if (!_initialized || !_rxHandle) return 0;
+    if (!_isCapturing) {
+        startCapture();
+    }
     size_t bytesRead = 0;
     esp_err_t res = i2s_channel_read(_rxHandle, buffer, maxSamples * sizeof(int16_t), &bytesRead, pdMS_TO_TICKS(100));
     if (res != ESP_OK) {

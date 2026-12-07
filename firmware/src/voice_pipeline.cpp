@@ -126,15 +126,11 @@ void VoicePipeline::runVoiceLoop() {
             continue;
         }
 
-        // 2. Speaker busy with AirPlay / TTS -> microphone is released
-        if (AudioOut::getInstance().isStreaming()) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
-
+        // 2. Always-on microphone: keep I2S RX active continuously (never disable)
         size_t r = AudioIn::getInstance().readRawSamples(buf, N);
         if (r == 0) {
-            vTaskDelay(pdMS_TO_TICKS(20));
+            AudioIn::getInstance().startCapture();
+            vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         if (!detectSpeechOnset(buf, r)) continue;
@@ -276,6 +272,7 @@ String VoicePipeline::transcribeWithWhisper(const int16_t* pcm, size_t samples) 
     const String boundary = "----MarcoPodBoundary7MA4YWxk";
     String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n" +
                   "--" + boundary + "\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n" +
+                  "--" + boundary + "\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nHey Marco, Hey Marko, Marco, Marko.\r\n" +
                   "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cmd.wav\"\r\n" +
                   "Content-Type: audio/wav\r\n\r\n";
     String tail = "\r\n--" + boundary + "--\r\n";
@@ -334,10 +331,14 @@ String VoicePipeline::transcribeWithWhisper(const int16_t* pcm, size_t samples) 
 bool VoicePipeline::extractWakeWordCommand(String& text) {
     String lower = text;
     lower.toLowerCase();
-    const char* variants[] = {"marco", "marko", "mark o", "marcos", "markov"};
+    // Match "Hey Marco" / "Hey Marko" and close phonetic transcriptions of "Marko"
+    const char* variants[] = {
+        "hey marco", "hey marko", "hey mark o",
+        "marco", "marko", "mark o", "marcos", "markov", "margo", "malko"
+    };
     for (const char* v : variants) {
         int idx = lower.indexOf(v);
-        if (idx >= 0 && idx < 14) { // wake word near the start ("hey marco ...")
+        if (idx >= 0 && idx < 20) { // wake word near the start ("hey marko ...")
             String cmd = text.substring(idx + strlen(v));
             while (cmd.length() && (cmd[0] == ',' || cmd[0] == '.' || cmd[0] == '!' || cmd[0] == ' ' || cmd[0] == 's')) {
                 cmd.remove(0, 1);
