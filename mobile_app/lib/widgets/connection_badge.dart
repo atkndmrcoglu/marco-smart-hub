@@ -34,7 +34,6 @@ class ConnectionBadge extends StatelessWidget {
         label = "BLE Local Fallback";
         break;
       case ConnectionMedium.disconnected:
-      default:
         badgeColor = MarcoTheme.accentRuby;
         icon = Icons.cloud_off;
         label = "Disconnected";

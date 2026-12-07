@@ -35,7 +35,10 @@ class MarcoApp extends StatelessWidget {
     return MultiBlocProvider(
       providers: [
         BlocProvider<BleProvisioningBloc>(
-          create: (_) => BleProvisioningBloc(bleService: bleService),
+          create: (_) => BleProvisioningBloc(
+            bleService: bleService,
+            apiService: apiService,
+          ),
         ),
         BlocProvider<DeviceBloc>(
           create: (_) => DeviceBloc(

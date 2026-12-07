@@ -1,5 +1,7 @@
 #include "device_state.h"
 #include "config.h"
+#include "airplay_receiver.h"
+#include "voice_pipeline.h"
 #include <Preferences.h>
 
 static Preferences prefs;
@@ -10,7 +12,9 @@ DeviceState& DeviceState::getInstance() {
 }
 
 DeviceState::DeviceState()
-    : _lightOn(false),
+    : _nvsDirty(false),
+      _lastNvsChangeMs(0),
+      _lightOn(false),
       _fanOn(false),
       _volume(70),
       _isMuted(false),
@@ -19,14 +23,19 @@ DeviceState::DeviceState()
       _ledB(254),
       _ledBrightness(LED_DEFAULT_BRIGHTNESS),
       _ledMode(LedAnimationMode::BREATHE),
+      _userCustomizedLed(false),
       _visualState(VisualState::BLE_PAIRING),
       _visualStateExpiryMs(0),
-      _voiceFeedback("Ready"),
+      _voiceFeedback("Say \"Hey Marco\" or tap the Siri Orb"),
       _wifiConnected(false),
       _ipAddress("0.0.0.0"),
       _wifiSsid(""),
       _wifiRssi(0),
-      _bleConnected(false) {
+      _bleConnected(false),
+      _musicPlaying(false),
+      _musicTitle(""),
+      _musicUrl(""),
+      _musicPreset(0) {
     _mutex = xSemaphoreCreateMutex();
 }
 
@@ -43,7 +52,31 @@ void DeviceState::loadFromNvs() {
     _ledG = prefs.getUChar(NVS_KEY_LED_G, 242);
     _ledB = prefs.getUChar(NVS_KEY_LED_B, 254);
     _ledBrightness = prefs.getUChar(NVS_KEY_LED_BRIGHT, LED_DEFAULT_BRIGHTNESS);
+    uint8_t savedMode = prefs.getUChar(NVS_KEY_LED_MODE, 255);
+    if (savedMode <= (uint8_t)LedAnimationMode::OFF) {
+        _ledMode = (LedAnimationMode)savedMode;
+        _userCustomizedLed = true;
+    }
     prefs.end();
+}
+
+void DeviceState::markNvsDirty() {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    _nvsDirty = true;
+    _lastNvsChangeMs = millis();
+    xSemaphoreGive(_mutex);
+}
+
+void DeviceState::flushNvsIfDirty() {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    bool shouldSave = _nvsDirty && (millis() - _lastNvsChangeMs >= 1500);
+    if (shouldSave) {
+        _nvsDirty = false;
+    }
+    xSemaphoreGive(_mutex);
+    if (shouldSave) {
+        saveToNvs();
+    }
 }
 
 void DeviceState::saveToNvs() {
@@ -55,6 +88,7 @@ void DeviceState::saveToNvs() {
     prefs.putUChar(NVS_KEY_LED_G, _ledG);
     prefs.putUChar(NVS_KEY_LED_B, _ledB);
     prefs.putUChar(NVS_KEY_LED_BRIGHT, _ledBrightness);
+    prefs.putUChar(NVS_KEY_LED_MODE, (uint8_t)_ledMode);
     prefs.end();
 }
 
@@ -112,8 +146,11 @@ VisualState DeviceState::getVisualState() const {
     xSemaphoreTake(_mutex, portMAX_DELAY);
     VisualState val = _visualState;
     if (_visualStateExpiryMs > 0 && millis() > _visualStateExpiryMs) {
-        // Expiry reached, revert to idle or pairing
-        val = _wifiConnected ? VisualState::IDLE_LISTENING : VisualState::BLE_PAIRING;
+        if (_userCustomizedLed) {
+            val = VisualState::CUSTOM_COLOR;
+        } else {
+            val = _wifiConnected ? VisualState::CUSTOM_COLOR : VisualState::BLE_PAIRING;
+        }
     }
     xSemaphoreGive(_mutex);
     return val;
@@ -161,12 +198,40 @@ bool DeviceState::isBleConnected() const {
     return val;
 }
 
+bool DeviceState::isMusicPlaying() const {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    bool val = _musicPlaying;
+    xSemaphoreGive(_mutex);
+    return val;
+}
+
+String DeviceState::getMusicTitle() const {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    String val = _musicTitle;
+    xSemaphoreGive(_mutex);
+    return val;
+}
+
+String DeviceState::getMusicUrl() const {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    String val = _musicUrl;
+    xSemaphoreGive(_mutex);
+    return val;
+}
+
+int DeviceState::getMusicPreset() const {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    int val = _musicPreset;
+    xSemaphoreGive(_mutex);
+    return val;
+}
+
 void DeviceState::setLight(bool state, bool notify) {
     xSemaphoreTake(_mutex, portMAX_DELAY);
     if (_lightOn != state) {
         _lightOn = state;
         xSemaphoreGive(_mutex);
-        saveToNvs();
+        markNvsDirty();
         if (notify) notifyObservers();
     } else {
         xSemaphoreGive(_mutex);
@@ -178,7 +243,7 @@ void DeviceState::setFan(bool state, bool notify) {
     if (_fanOn != state) {
         _fanOn = state;
         xSemaphoreGive(_mutex);
-        saveToNvs();
+        markNvsDirty();
         if (notify) notifyObservers();
     } else {
         xSemaphoreGive(_mutex);
@@ -191,7 +256,7 @@ void DeviceState::setVolume(uint8_t volume, bool notify) {
     if (_volume != volume) {
         _volume = volume;
         xSemaphoreGive(_mutex);
-        saveToNvs();
+        markNvsDirty();
         if (notify) notifyObservers();
     } else {
         xSemaphoreGive(_mutex);
@@ -214,30 +279,49 @@ void DeviceState::setLedColor(uint8_t r, uint8_t g, uint8_t b, bool notify) {
     _ledR = r;
     _ledG = g;
     _ledB = b;
+    _userCustomizedLed = true;
+    if (_ledMode == LedAnimationMode::OFF || _ledMode == LedAnimationMode::RAINBOW) {
+        _ledMode = LedAnimationMode::SOLID;
+    }
+    _visualState = VisualState::CUSTOM_COLOR;
+    _visualStateExpiryMs = 0;
     xSemaphoreGive(_mutex);
-    saveToNvs();
+    markNvsDirty();
     if (notify) notifyObservers();
 }
 
 void DeviceState::setLedBrightness(uint8_t brightness, bool notify) {
     xSemaphoreTake(_mutex, portMAX_DELAY);
     _ledBrightness = brightness;
+    _userCustomizedLed = true;
+    if (_visualState == VisualState::BLE_PAIRING || _visualState == VisualState::IDLE_LISTENING) {
+        _visualState = VisualState::CUSTOM_COLOR;
+    }
     xSemaphoreGive(_mutex);
-    saveToNvs();
+    markNvsDirty();
     if (notify) notifyObservers();
 }
 
 void DeviceState::setLedMode(LedAnimationMode mode, bool notify) {
     xSemaphoreTake(_mutex, portMAX_DELAY);
     _ledMode = mode;
+    _userCustomizedLed = true;
+    _visualState = VisualState::CUSTOM_COLOR;
+    _visualStateExpiryMs = 0;
     xSemaphoreGive(_mutex);
+    markNvsDirty();
     if (notify) notifyObservers();
 }
 
 void DeviceState::setVisualState(VisualState state, uint32_t durationMs) {
     xSemaphoreTake(_mutex, portMAX_DELAY);
-    _visualState = state;
-    _visualStateExpiryMs = (durationMs > 0) ? (millis() + durationMs) : 0;
+    if (state == VisualState::IDLE_LISTENING && _userCustomizedLed) {
+        _visualState = VisualState::CUSTOM_COLOR;
+        _visualStateExpiryMs = 0;
+    } else {
+        _visualState = state;
+        _visualStateExpiryMs = (durationMs > 0) ? (millis() + durationMs) : 0;
+    }
     xSemaphoreGive(_mutex);
 }
 
@@ -254,8 +338,8 @@ void DeviceState::setWifiStatus(bool connected, const String& ip, const String& 
     _ipAddress = ip;
     _wifiSsid = ssid;
     _wifiRssi = rssi;
-    if (_visualState == VisualState::BLE_PAIRING && connected) {
-        _visualState = VisualState::IDLE_LISTENING;
+    if (connected && _visualState == VisualState::BLE_PAIRING) {
+        _visualState = VisualState::CUSTOM_COLOR;
     }
     xSemaphoreGive(_mutex);
     notifyObservers();
@@ -266,6 +350,16 @@ void DeviceState::setBleConnected(bool connected) {
     _bleConnected = connected;
     xSemaphoreGive(_mutex);
     notifyObservers();
+}
+
+void DeviceState::setMusicState(bool playing, const String& title, const String& url, int preset, bool notify) {
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    _musicPlaying = playing;
+    _musicTitle = title;
+    _musicUrl = url;
+    if (preset >= 0) _musicPreset = preset;
+    xSemaphoreGive(_mutex);
+    if (notify) notifyObservers();
 }
 
 void DeviceState::registerCallback(StateChangeCallback cb) {
@@ -292,14 +386,14 @@ String DeviceState::toJson() const {
     doc["fan"] = _fanOn;
     doc["volume"] = _volume;
     doc["muted"] = _isMuted;
-    
+
     JsonObject led = doc["led"].to<JsonObject>();
     led["r"] = _ledR;
     led["g"] = _ledG;
     led["b"] = _ledB;
     led["brightness"] = _ledBrightness;
     led["count"] = LED_COUNT;
-    
+
     switch (_ledMode) {
         case LedAnimationMode::SOLID: led["mode"] = "solid"; break;
         case LedAnimationMode::BREATHE: led["mode"] = "breathing"; break;
@@ -314,17 +408,21 @@ String DeviceState::toJson() const {
         case VisualState::IDLE_LISTENING: doc["visual"] = "idle_listening"; break;
         case VisualState::WAKE_WORD_DETECTED: doc["visual"] = "wake_word"; break;
         case VisualState::PROCESSING_COMMAND: doc["visual"] = "processing"; break;
+        case VisualState::SIRI_SPEAKING: doc["visual"] = "wake_word"; break;
         case VisualState::COMMAND_EXECUTED: doc["visual"] = "success"; break;
         case VisualState::ERROR_UNRECOGNIZED: doc["visual"] = "error"; break;
         case VisualState::CUSTOM_COLOR: doc["visual"] = "custom"; break;
     }
 
+    doc["airplay_active"] = _musicPlaying;
+    doc["airplay_track"] = _musicTitle;
     doc["voice_feedback"] = _voiceFeedback;
     doc["wifi_connected"] = _wifiConnected;
     doc["ip"] = _ipAddress;
     doc["ssid"] = _wifiSsid;
     doc["rssi"] = _wifiRssi;
     doc["ble_connected"] = _bleConnected;
+    doc["ai_configured"] = VoicePipeline::getInstance().hasApiKey();
     doc["fw_version"] = MARCO_FIRMWARE_VERSION;
     xSemaphoreGive(_mutex);
 
@@ -348,8 +446,11 @@ bool DeviceState::updateFromJson(const String& jsonStr) {
         setFan(doc["fan"].as<bool>(), false);
         changed = true;
     }
-    if (doc["volume"].is<uint8_t>()) {
-        setVolume(doc["volume"].as<uint8_t>(), false);
+    if (doc["volume"].is<int>()) {
+        int v = doc["volume"].as<int>();
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        setVolume((uint8_t)v, false);
         changed = true;
     }
     if (doc["muted"].is<bool>()) {
@@ -359,16 +460,23 @@ bool DeviceState::updateFromJson(const String& jsonStr) {
 
     if (doc["led"].is<JsonObject>()) {
         JsonObject led = doc["led"].as<JsonObject>();
-        uint8_t r = led["r"] | _ledR;
-        uint8_t g = led["g"] | _ledG;
-        uint8_t b = led["b"] | _ledB;
-        setLedColor(r, g, b, false);
-
-        if (led["brightness"].is<uint8_t>()) {
-            setLedBrightness(led["brightness"].as<uint8_t>(), false);
+        uint8_t curR, curG, curB;
+        getLedColor(curR, curG, curB);
+        if (led["r"].is<int>() || led["g"].is<int>() || led["b"].is<int>()) {
+            uint8_t r = led["r"].is<int>() ? (uint8_t)constrain(led["r"].as<int>(), 0, 255) : curR;
+            uint8_t g = led["g"].is<int>() ? (uint8_t)constrain(led["g"].as<int>(), 0, 255) : curG;
+            uint8_t b = led["b"].is<int>() ? (uint8_t)constrain(led["b"].as<int>(), 0, 255) : curB;
+            setLedColor(r, g, b, false);
         }
 
-        if (led["mode"].is<String>()) {
+        if (led["brightness"].is<int>()) {
+            int br = led["brightness"].as<int>();
+            if (br < 0) br = 0;
+            if (br > 255) br = 255;
+            setLedBrightness((uint8_t)br, false);
+        }
+
+        if (led["mode"].is<const char*>()) {
             String m = led["mode"].as<String>();
             m.toLowerCase();
             if (m == "solid") setLedMode(LedAnimationMode::SOLID, false);
@@ -379,6 +487,18 @@ bool DeviceState::updateFromJson(const String& jsonStr) {
             else if (m == "off") setLedMode(LedAnimationMode::OFF, false);
         }
         changed = true;
+    }
+
+    if (doc["voice_utterance"].is<const char*>()) {
+        String phrase = doc["voice_utterance"].as<String>();
+        VoicePipeline::getInstance().queueExternalUtterance(phrase);
+        return true;
+    }
+
+    if (doc["airplay_cmd"].is<const char*>()) {
+        String cmd = doc["airplay_cmd"].as<String>();
+        AirPlayReceiver::getInstance().sendDacpCommand(cmd.c_str());
+        return true;
     }
 
     if (changed) {

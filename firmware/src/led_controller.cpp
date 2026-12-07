@@ -83,6 +83,9 @@ void LedController::runLedLoop() {
             case VisualState::PROCESSING_COMMAND:
                 renderProcessingSweep(frame);
                 break;
+            case VisualState::SIRI_SPEAKING:
+                renderSiriSpeaking(frame);
+                break;
             case VisualState::COMMAND_EXECUTED:
                 renderCommandExecuted(frame);
                 break;
@@ -125,11 +128,15 @@ void LedController::renderBlePairing(uint32_t frame) {
     }
 }
 
-// 2. Idle / Standby Listening: Subtle low-power breathing glow across the strip
+// 2. Idle / Standby Listening: Respect user mode, or subtle low-power breathing glow
 void LedController::renderIdleBreathing(uint32_t frame) {
     auto& state = DeviceState::getInstance();
     if (state.getLedMode() == LedAnimationMode::OFF) {
         FastLED.clear();
+        return;
+    }
+    if (state.getLedMode() != LedAnimationMode::BREATHE) {
+        renderCustom(frame);
         return;
     }
 
@@ -214,7 +221,19 @@ void LedController::renderProcessingSweep(uint32_t frame) {
     }
 }
 
-// 5. Command Success: Emerald green confirmation wave radiating outward from center
+// 5. Siri Speaking: Flowing Apple HomePod multi-color Siri aurora (cyan, magenta, blue, emerald)
+void LedController::renderSiriSpeaking(uint32_t frame) {
+    float wavePulse = 0.55f + 0.45f * sinf((float)frame * 0.18f);
+    for (int i = 0; i < LED_COUNT; i++) {
+        uint8_t hue = (uint8_t)((i * 256 / LED_COUNT) + frame * 4);
+        // Restrict hue band around Siri aqua-blue-violet-pink spectrum (128..245)
+        uint8_t siriHue = 128 + (sin8(hue) * 115 / 255);
+        CRGB col = CHSV(siriHue, 230, (uint8_t)(255 * wavePulse));
+        _leds[i] = col;
+    }
+}
+
+// 6. Command Success: Emerald green confirmation wave radiating outward from center
 void LedController::renderCommandExecuted(uint32_t frame) {
     (void)frame;
     for (int i = 0; i < LED_COUNT; i++) {

@@ -10,4 +10,5 @@ class BleUuids {
   static const String charWifiStatus = "0000fa03-0000-1000-8000-00805f9b34fb";
   static const String charDeviceState = "0000fa04-0000-1000-8000-00805f9b34fb";
   static const String charCommand = "0000fa05-0000-1000-8000-00805f9b34fb";
+  static const String charWifiScan = "0000fa06-0000-1000-8000-00805f9b34fb";
 }

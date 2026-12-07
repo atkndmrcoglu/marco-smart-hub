@@ -30,6 +30,7 @@ private:
     void renderIdleBreathing(uint32_t frame);
     void renderWakeWordChase(uint32_t frame);
     void renderProcessingSweep(uint32_t frame);
+    void renderSiriSpeaking(uint32_t frame);
     void renderCommandExecuted(uint32_t frame);
     void renderErrorAlert(uint32_t frame);
     void renderCustom(uint32_t frame);

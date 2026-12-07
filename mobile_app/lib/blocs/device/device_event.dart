@@ -27,7 +27,7 @@ class UpdateDeviceStateFromRemoteEvent extends DeviceEvent {
 }
 
 class ToggleLightEvent extends DeviceEvent {
-  final bool? targetState; // If null, toggle
+  final bool? targetState;
   const ToggleLightEvent({this.targetState});
 
   @override
@@ -35,7 +35,7 @@ class ToggleLightEvent extends DeviceEvent {
 }
 
 class ToggleFanEvent extends DeviceEvent {
-  final bool? targetState; // If null, toggle
+  final bool? targetState;
   const ToggleFanEvent({this.targetState});
 
   @override
@@ -71,12 +71,36 @@ class SetLedBrightnessEvent extends DeviceEvent {
 }
 
 class SetLedModeEvent extends DeviceEvent {
-  final String mode; // 'solid', 'breathe', 'rainbow', 'pulse', 'off'
+  final String mode;
   const SetLedModeEvent(this.mode);
 
   @override
   List<Object?> get props => [mode];
 }
+
+class PlayMusicPresetEvent extends DeviceEvent {
+  final int index;
+  final String name;
+  const PlayMusicPresetEvent({required this.index, required this.name});
+
+  @override
+  List<Object?> get props => [index, name];
+}
+
+class PlayCustomUrlEvent extends DeviceEvent {
+  final String url;
+  final String title;
+  const PlayCustomUrlEvent({required this.url, required this.title});
+
+  @override
+  List<Object?> get props => [url, title];
+}
+
+class PickAndSendLocalSongEvent extends DeviceEvent {}
+
+class NextMusicStationEvent extends DeviceEvent {}
+
+class StopMusicEvent extends DeviceEvent {}
 
 class TriggerHardwareSelfTestEvent extends DeviceEvent {}
 

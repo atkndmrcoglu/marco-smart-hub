@@ -1,5 +1,7 @@
 #include "ble_provisioning.h"
 #include "device_state.h"
+#include "wifi_api.h"
+#include "voice_pipeline.h"
 #include <Preferences.h>
 
 static Preferences blePrefs;
@@ -8,13 +10,16 @@ static Preferences blePrefs;
 class ServerCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer* pServer) override {
         log_i("BLE Client connected to Marco Hub");
+        BleProvisioning::getInstance().setConnected(true);
         DeviceState::getInstance().setBleConnected(true);
+        BleProvisioning::getInstance().notifyDeviceState(DeviceState::getInstance().toJson());
     }
 
     void onDisconnect(BLEServer* pServer) override {
         log_i("BLE Client disconnected. Resuming advertising...");
+        BleProvisioning::getInstance().setConnected(false);
         DeviceState::getInstance().setBleConnected(false);
-        BLEDevice::startAdvertising();
+        BleProvisioning::getInstance().startAdvertising();
     }
 };
 
@@ -59,32 +64,36 @@ BleProvisioning::BleProvisioning()
       _charWifiStatus(nullptr),
       _charDeviceState(nullptr),
       _charCommand(nullptr),
+      _charWifiScan(nullptr),
       _connected(false) {}
 
 void BleProvisioning::init() {
     BLEDevice::init(BLE_DEVICE_NAME);
-    BLEDevice::setPower(ESP_PWR_LVL_P9); // Maximum BLE TX power for reliable range
+    BLEDevice::setMTU(517); // Allow full JSON payloads up to 514 bytes without truncation
+    BLEDevice::setPower(ESP_PWR_LVL_P9);
 
     setupGattServer();
     startAdvertising();
 
     // Register callback for state notifications over BLE
     DeviceState::getInstance().registerCallback([this](const DeviceState& s) {
-        if (_connected && _charDeviceState) {
+        if (_charDeviceState) {
             String json = s.toJson();
             _charDeviceState->setValue(json);
-            _charDeviceState->notify();
+            if (_connected) {
+                _charDeviceState->notify();
+            }
         }
     });
 
-    log_i("BLE Provisioning initialized as \"%s\"", BLE_DEVICE_NAME);
+    log_i("BLE Provisioning initialized as \"%s\" (MTU: 517)", BLE_DEVICE_NAME);
 }
 
 void BleProvisioning::setupGattServer() {
     _bleServer = BLEDevice::createServer();
     _bleServer->setCallbacks(new ServerCallbacks());
 
-    BLEService* service = _bleServer->createService(SERVICE_UUID_MARCO);
+    BLEService* service = _bleServer->createService(BLEUUID(SERVICE_UUID_MARCO), 24);
 
     // SSID Characteristic (Read/Write)
     _charSsid = service->createCharacteristic(
@@ -110,29 +119,49 @@ void BleProvisioning::setupGattServer() {
     // Real-Time Device State Characteristic (Read/Write/Notify) - BLE Fallback Control
     _charDeviceState = service->createCharacteristic(
         CHAR_UUID_DEVICE_STATE,
-        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_NOTIFY
+        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
+        BLECharacteristic::PROPERTY_WRITE_NR | BLECharacteristic::PROPERTY_NOTIFY
     );
     _charDeviceState->setCallbacks(new StateCallback());
     _charDeviceState->addDescriptor(new BLE2902());
+    _charDeviceState->setValue(DeviceState::getInstance().toJson());
 
     // Command Characteristic (Write)
     _charCommand = service->createCharacteristic(
         CHAR_UUID_COMMAND,
-        BLECharacteristic::PROPERTY_WRITE
+        BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
     );
     _charCommand->setCallbacks(new CommandCallback());
+
+    // Wi-Fi Scan Results Characteristic (Read/Notify)
+    _charWifiScan = service->createCharacteristic(
+        CHAR_UUID_WIFI_SCAN,
+        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
+    );
+    _charWifiScan->addDescriptor(new BLE2902());
+    _charWifiScan->setValue("{\"networks\":[]}");
 
     service->start();
 }
 
 void BleProvisioning::startAdvertising() {
     BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
-    pAdvertising->addServiceUUID(SERVICE_UUID_MARCO);
+    pAdvertising->stop();
+
+    // Keep primary advertisement <= 31 bytes (Flags: 3B + 128-bit UUID: 18B = 21B)
+    BLEAdvertisementData advData;
+    advData.setFlags(0x06);
+    advData.setCompleteServices(BLEUUID(SERVICE_UUID_MARCO));
+    pAdvertising->setAdvertisementData(advData);
+
+    // Put full device name "Marco-Hub-Setup" in Scan Response (17B <= 31B)
+    BLEAdvertisementData scanRespData;
+    scanRespData.setName(BLE_DEVICE_NAME);
+    pAdvertising->setScanResponseData(scanRespData);
     pAdvertising->setScanResponse(true);
-    pAdvertising->setMinPreferred(0x06); // iPhone connection optimization
-    pAdvertising->setMaxPreferred(0x12);
+
     BLEDevice::startAdvertising();
-    log_i("BLE Advertising started");
+    log_i("BLE Advertising started (Name: %s, UUID: %s)", BLE_DEVICE_NAME, SERVICE_UUID_MARCO);
 }
 
 void BleProvisioning::stopAdvertising() {
@@ -143,17 +172,34 @@ bool BleProvisioning::isConnected() const {
     return _connected;
 }
 
+void BleProvisioning::setConnected(bool connected) {
+    _connected = connected;
+}
+
 void BleProvisioning::notifyWifiStatus(const String& statusJson) {
     if (_charWifiStatus) {
         _charWifiStatus->setValue(statusJson);
-        _charWifiStatus->notify();
+        if (_connected) {
+            _charWifiStatus->notify();
+        }
     }
 }
 
 void BleProvisioning::notifyDeviceState(const String& stateJson) {
     if (_charDeviceState) {
         _charDeviceState->setValue(stateJson);
-        _charDeviceState->notify();
+        if (_connected) {
+            _charDeviceState->notify();
+        }
+    }
+}
+
+void BleProvisioning::notifyWifiScan(const String& scanJson) {
+    if (_charWifiScan) {
+        _charWifiScan->setValue(scanJson);
+        if (_connected) {
+            _charWifiScan->notify();
+        }
     }
 }
 
@@ -165,7 +211,7 @@ void BleProvisioning::onSsidReceived(const String& ssid) {
 
 void BleProvisioning::onPasswordReceived(const String& password) {
     _stagedPassword = password;
-    log_i("BLE: Received Wi-Fi Password. Storing to NVS...");
+    log_i("BLE: Received Wi-Fi Password. Storing to NVS & queueing Wi-Fi connect...");
 
     blePrefs.begin(NVS_NAMESPACE_CONFIG, false);
     blePrefs.putString(NVS_KEY_WIFI_SSID, _stagedSsid);
@@ -178,6 +224,10 @@ void BleProvisioning::onPasswordReceived(const String& password) {
     String resp;
     serializeJson(doc, resp);
     notifyWifiStatus(resp);
+
+    if (_stagedSsid.length() > 0) {
+        WifiApi::getInstance().requestConnect(_stagedSsid, _stagedPassword);
+    }
 }
 
 void BleProvisioning::onCommandReceived(const String& command) {
@@ -190,6 +240,10 @@ void BleProvisioning::onCommandReceived(const String& command) {
             clearCredentialsAndReset();
         } else if (action == "get_state") {
             notifyDeviceState(DeviceState::getInstance().toJson());
+        } else if (action == "wifi_scan") {
+            WifiApi::getInstance().requestWifiScan();
+        } else if (action == "self_test") {
+            VoicePipeline::getInstance().runHardwareSelfTest();
         }
     }
 }

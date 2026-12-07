@@ -22,8 +22,13 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
   @override
   void initState() {
     super.initState();
-    // Start BLE scan automatically upon opening the wizard
-    context.read<BleProvisioningBloc>().add(StartBleScanEvent());
+    final deviceBloc = context.read<DeviceBloc>();
+    final bleBloc = context.read<BleProvisioningBloc>();
+    if (deviceBloc.state.isWifi && deviceBloc.currentIp != null) {
+      // Already connected over Wi-Fi (e.g. SoftAP 192.168.4.1), scan networks via HTTP too
+      bleBloc.add(RequestWifiNetworksScanEvent(httpIpFallback: deviceBloc.currentIp));
+    }
+    bleBloc.add(StartBleScanEvent());
   }
 
   @override
@@ -35,10 +40,13 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final deviceState = context.watch<DeviceBloc>().state;
+    final hasHttpFallback = deviceState.isWifi && deviceState.device.ip.isNotEmpty;
+
     return Scaffold(
       backgroundColor: MarcoTheme.background,
       appBar: AppBar(
-        title: const Text("Marco Hub Setup"),
+        title: const Text("Connect & Wi-Fi Setup"),
         leading: IconButton(
           icon: const Icon(Icons.close),
           onPressed: () => Navigator.of(context).pop(),
@@ -46,23 +54,32 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
       ),
       body: BlocConsumer<BleProvisioningBloc, BleProvisioningState>(
         listener: (context, state) {
-          if (state.status == BleProvisioningStatus.provisionedSuccess &&
+          if (state.status == BleProvisioningStatus.connected) {
+            context.read<DeviceBloc>().add(const ConnectDeviceEvent());
+          } else if (state.status == BleProvisioningStatus.provisionedSuccess &&
               state.assignedIp != null) {
-            // Automatically connect DeviceBloc to the newly assigned IP
             context.read<DeviceBloc>().add(ConnectDeviceEvent(ip: state.assignedIp));
           }
         },
         builder: (context, state) {
           return Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16.0),
-            child: _buildStep(state),
+            child: _buildStep(state, hasHttpFallback, deviceState.device.ip),
           );
         },
       ),
     );
   }
 
-  Widget _buildStep(BleProvisioningState state) {
+  Widget _buildStep(
+      BleProvisioningState state, bool hasHttpFallback, String currentHttpIp) {
+    // If connected via SoftAP Wi-Fi (192.168.4.1), allow configuring Home Wi-Fi immediately
+    if ((state.status == BleProvisioningStatus.scanning ||
+            state.status == BleProvisioningStatus.idle) &&
+        hasHttpFallback) {
+      return _buildWifiInputView(state, httpIpFallback: currentHttpIp);
+    }
+
     switch (state.status) {
       case BleProvisioningStatus.idle:
       case BleProvisioningStatus.scanning:
@@ -72,7 +89,7 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
         return _buildConnectingView();
 
       case BleProvisioningStatus.connected:
-        return _buildWifiInputView();
+        return _buildWifiInputView(state);
 
       case BleProvisioningStatus.provisioning:
         return _buildProvisioningProgressView(state);
@@ -90,31 +107,34 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         Stack(
           alignment: Alignment.center,
           children: [
             Container(
-              width: 140,
-              height: 140,
+              width: 130,
+              height: 130,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: MarcoTheme.accentViolet.withOpacity(0.1),
-                border: Border.all(color: MarcoTheme.accentViolet.withOpacity(0.3), width: 2),
+                border: Border.all(
+                    color: MarcoTheme.accentViolet.withOpacity(0.3), width: 2),
               ),
             ),
             const SizedBox(
-              width: 120,
-              height: 120,
+              width: 110,
+              height: 110,
               child: CircularProgressIndicator(
                 strokeWidth: 2.5,
-                valueColor: AlwaysStoppedAnimation<Color>(MarcoTheme.accentViolet),
+                valueColor:
+                    AlwaysStoppedAnimation<Color>(MarcoTheme.accentViolet),
               ),
             ),
-            const Icon(Icons.bluetooth_searching, color: MarcoTheme.accentViolet, size: 48),
+            const Icon(Icons.bluetooth_searching,
+                color: MarcoTheme.accentViolet, size: 44),
           ],
         ),
-        const SizedBox(height: 32),
+        const SizedBox(height: 28),
         const Text(
           "Searching for Marco Hub",
           style: TextStyle(
@@ -125,25 +145,45 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
         ),
         const SizedBox(height: 8),
         const Text(
-          "Make sure your ESP32-C6 hub is powered on and within Bluetooth range.",
+          "Tap Connect next to \"Marco-Hub-Setup\" below to pair & set up your Home Wi-Fi.",
           textAlign: TextAlign.center,
           style: TextStyle(color: MarcoTheme.textSecondary, fontSize: 14),
         ),
-        const SizedBox(height: 32),
-
-        // Discovered Devices List
+        const SizedBox(height: 28),
         Expanded(
           child: state.discoveredDevices.isEmpty
-              ? const Center(
-                  child: Text(
-                    "Listening for \"Marco-Hub-Setup\"...",
-                    style: TextStyle(color: MarcoTheme.textMuted),
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        "Listening for \"Marco-Hub-Setup\"...",
+                        style: TextStyle(color: MarcoTheme.textMuted),
+                      ),
+                      const SizedBox(height: 16),
+                      TextButton.icon(
+                        onPressed: () {
+                          context
+                              .read<BleProvisioningBloc>()
+                              .add(StartBleScanEvent());
+                        },
+                        icon: const Icon(Icons.refresh,
+                            color: MarcoTheme.accentCyan),
+                        label: const Text("Rescan Bluetooth",
+                            style: TextStyle(color: MarcoTheme.accentCyan)),
+                      ),
+                    ],
                   ),
                 )
               : ListView.builder(
                   itemCount: state.discoveredDevices.length,
                   itemBuilder: (context, index) {
                     final res = state.discoveredDevices[index];
+                    final name = res.device.platformName.isNotEmpty
+                        ? res.device.platformName
+                        : (res.advertisementData.advName.isNotEmpty
+                            ? res.advertisementData.advName
+                            : "Marco-Hub-Setup");
                     return Container(
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
@@ -154,15 +194,14 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
                       child: ListTile(
                         leading: const CircleAvatar(
                           backgroundColor: MarcoTheme.surface,
-                          child: Icon(Icons.speaker, color: MarcoTheme.accentCyan),
+                          child:
+                              Icon(Icons.speaker, color: MarcoTheme.accentCyan),
                         ),
                         title: Text(
-                          res.device.platformName.isNotEmpty
-                              ? res.device.platformName
-                              : "Marco Hub",
+                          name,
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                        subtitle: Text("RSSI: ${res.rssi} dBm"),
+                        subtitle: Text("Signal: ${res.rssi} dBm"),
                         trailing: ElevatedButton(
                           style: ElevatedButton.styleFrom(
                             backgroundColor: MarcoTheme.accentCyan,
@@ -203,33 +242,137 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
     );
   }
 
-  Widget _buildWifiInputView() {
+  Widget _buildWifiInputView(BleProvisioningState state,
+      {String? httpIpFallback}) {
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(height: 16),
+          const SizedBox(height: 8),
           const Text(
-            "Configure Wi-Fi",
+            "Connect to Home Wi-Fi",
             style: TextStyle(
               color: MarcoTheme.textPrimary,
-              fontSize: 24,
+              fontSize: 22,
               fontWeight: FontWeight.bold,
             ),
           ),
           const SizedBox(height: 6),
           const Text(
-            "Enter your local 2.4 GHz Wi-Fi credentials to connect Marco to your home network.",
-            style: TextStyle(color: MarcoTheme.textSecondary, fontSize: 14),
+            "Select your 2.4 GHz Home Wi-Fi below. Once connected, Marco works standalone even without your phone and streams music directly.",
+            style: TextStyle(color: MarcoTheme.textSecondary, fontSize: 13),
           ),
-          const SizedBox(height: 32),
+          const SizedBox(height: 20),
 
-          // SSID
+          // Scanned 2.4 GHz Wi-Fi Networks Header
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                "AVAILABLE 2.4 GHZ NETWORKS",
+                style: TextStyle(
+                  color: MarcoTheme.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: state.isScanningWifi
+                    ? null
+                    : () {
+                        context.read<BleProvisioningBloc>().add(
+                              RequestWifiNetworksScanEvent(
+                                  httpIpFallback: httpIpFallback),
+                            );
+                      },
+                icon: state.isScanningWifi
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: MarcoTheme.accentCyan),
+                      )
+                    : const Icon(Icons.refresh,
+                        size: 16, color: MarcoTheme.accentCyan),
+                label: Text(
+                  state.isScanningWifi ? "Scanning..." : "Refresh",
+                  style: const TextStyle(
+                      color: MarcoTheme.accentCyan, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+
+          if (state.wifiNetworks.isNotEmpty)
+            Container(
+              constraints: const BoxConstraints(maxHeight: 190),
+              margin: const EdgeInsets.only(bottom: 18),
+              decoration: BoxDecoration(
+                color: MarcoTheme.surfaceCard,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: MarcoTheme.surfaceBorder),
+              ),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: state.wifiNetworks.length,
+                separatorBuilder: (_, __) =>
+                    const Divider(height: 1, color: MarcoTheme.surfaceBorder),
+                itemBuilder: (context, idx) {
+                  final net = state.wifiNetworks[idx];
+                  final ssid = net['ssid']?.toString() ?? '';
+                  final rssi = (net['rssi'] as num?)?.toInt() ?? -70;
+                  final secure = net['secure'] == true;
+                  final isSelected = _ssidController.text == ssid;
+
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      rssi > -60
+                          ? Icons.wifi
+                          : (rssi > -75 ? Icons.wifi_2_bar : Icons.wifi_1_bar),
+                      color: isSelected
+                          ? MarcoTheme.accentCyan
+                          : MarcoTheme.textSecondary,
+                    ),
+                    title: Text(
+                      ssid,
+                      style: TextStyle(
+                        color: MarcoTheme.textPrimary,
+                        fontWeight:
+                            isSelected ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                    subtitle: Text("$rssi dBm",
+                        style: const TextStyle(fontSize: 11)),
+                    trailing: secure
+                        ? const Icon(Icons.lock_outline,
+                            size: 16, color: MarcoTheme.textMuted)
+                        : null,
+                    onTap: () {
+                      setState(() {
+                        _ssidController.text = ssid;
+                      });
+                    },
+                  );
+                },
+              ),
+            )
+          else if (!state.isScanningWifi)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 14),
+              child: Text(
+                "Tap Refresh to scan nearby 2.4 GHz networks, or type your Wi-Fi name below.",
+                style: TextStyle(color: MarcoTheme.textMuted, fontSize: 12),
+              ),
+            ),
+
+          // SSID Input
           TextField(
             controller: _ssidController,
             style: const TextStyle(color: MarcoTheme.textPrimary),
             decoration: InputDecoration(
-              labelText: "Wi-Fi Network Name (SSID)",
+              labelText: "Home Wi-Fi Name (SSID)",
               labelStyle: const TextStyle(color: MarcoTheme.textSecondary),
               prefixIcon: const Icon(Icons.wifi, color: MarcoTheme.accentCyan),
               filled: true,
@@ -240,9 +383,9 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
 
-          // Password
+          // Password Input
           TextField(
             controller: _passController,
             obscureText: _obscurePass,
@@ -250,7 +393,8 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
             decoration: InputDecoration(
               labelText: "Wi-Fi Password",
               labelStyle: const TextStyle(color: MarcoTheme.textSecondary),
-              prefixIcon: const Icon(Icons.lock_outline, color: MarcoTheme.accentCyan),
+              prefixIcon:
+                  const Icon(Icons.lock_outline, color: MarcoTheme.accentCyan),
               suffixIcon: IconButton(
                 icon: Icon(
                   _obscurePass ? Icons.visibility_off : Icons.visibility,
@@ -266,7 +410,7 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 36),
+          const SizedBox(height: 24),
 
           SizedBox(
             width: double.infinity,
@@ -275,21 +419,44 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: MarcoTheme.accentCyan,
                 foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
               ),
               onPressed: () {
                 final ssid = _ssidController.text.trim();
                 final pass = _passController.text.trim();
                 if (ssid.isNotEmpty) {
                   context.read<BleProvisioningBloc>().add(
-                        SubmitWifiCredentialsEvent(ssid: ssid, password: pass),
+                        SubmitWifiCredentialsEvent(
+                          ssid: ssid,
+                          password: pass,
+                          httpIpFallback: httpIpFallback,
+                        ),
                       );
                 }
               },
               child: const Text(
-                "Save & Connect Hub",
+                "Save & Connect Home Wi-Fi",
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: MarcoTheme.textSecondary,
+                side: const BorderSide(color: MarcoTheme.surfaceBorder),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
+              ),
+              onPressed: () {
+                context.read<DeviceBloc>().add(const ConnectDeviceEvent());
+                Navigator.of(context).pop();
+              },
+              child: const Text("Control Directly Now (Skip Home Wi-Fi)"),
             ),
           ),
         ],
@@ -306,11 +473,13 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
           const SizedBox(height: 24),
           Text(
             "Connecting Marco to \"${state.ssid}\"...",
+            textAlign: TextAlign.center,
             style: const TextStyle(color: MarcoTheme.textPrimary, fontSize: 18),
           ),
           const SizedBox(height: 8),
           const Text(
-            "Storing credentials to NVS and verifying IP assignment...",
+            "Saving credentials to NVS for standalone operation & obtaining Home IP...",
+            textAlign: TextAlign.center,
             style: TextStyle(color: MarcoTheme.textSecondary, fontSize: 14),
           ),
         ],
@@ -329,11 +498,12 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
               color: MarcoTheme.accentEmerald.withOpacity(0.2),
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.check, color: MarcoTheme.accentEmerald, size: 56),
+            child: const Icon(Icons.check,
+                color: MarcoTheme.accentEmerald, size: 56),
           ),
           const SizedBox(height: 24),
           const Text(
-            "Marco Hub Connected!",
+            "Connected to Home Wi-Fi!",
             style: TextStyle(
               color: MarcoTheme.textPrimary,
               fontSize: 22,
@@ -342,10 +512,16 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            "Assigned IP Address: ${state.assignedIp}",
+            "Hub IP: ${state.assignedIp}",
             style: const TextStyle(color: MarcoTheme.accentCyan, fontSize: 16),
           ),
-          const SizedBox(height: 36),
+          const SizedBox(height: 8),
+          const Text(
+            "Make sure your iPhone is also connected to your Home Wi-Fi to stream songs & control over Wi-Fi.",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: MarcoTheme.textSecondary, fontSize: 13),
+          ),
+          const SizedBox(height: 32),
           SizedBox(
             width: double.infinity,
             height: 52,
@@ -353,13 +529,17 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: MarcoTheme.accentEmerald,
                 foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
               ),
               onPressed: () {
+                context
+                    .read<DeviceBloc>()
+                    .add(ConnectDeviceEvent(ip: state.assignedIp));
                 Navigator.of(context).pop();
               },
               child: const Text(
-                "Go to Dashboard",
+                "Open Dashboard",
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
             ),
@@ -374,10 +554,11 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.error_outline, color: MarcoTheme.accentRuby, size: 56),
+          const Icon(Icons.error_outline,
+              color: MarcoTheme.accentRuby, size: 56),
           const SizedBox(height: 20),
           const Text(
-            "Provisioning Failed",
+            "Setup Notice",
             style: TextStyle(
               color: MarcoTheme.textPrimary,
               fontSize: 20,
@@ -397,7 +578,9 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
               foregroundColor: Colors.black,
             ),
             onPressed: () {
-              context.read<BleProvisioningBloc>().add(ResetProvisioningStateEvent());
+              context
+                  .read<BleProvisioningBloc>()
+                  .add(ResetProvisioningStateEvent());
               context.read<BleProvisioningBloc>().add(StartBleScanEvent());
             },
             child: const Text("Try Again"),

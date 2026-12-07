@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import '../constants/ble_uuids.dart';
 
@@ -10,53 +11,85 @@ class BleService {
   BluetoothCharacteristic? _charWifiStatus;
   BluetoothCharacteristic? _charDeviceState;
   BluetoothCharacteristic? _charCommand;
+  BluetoothCharacteristic? _charWifiScan;
 
-  StreamSubscription? _statusSubscription;
-  StreamSubscription? _stateSubscription;
+  StreamSubscription<BluetoothConnectionState>? _connStateSub;
 
   BluetoothDevice? get connectedDevice => _connectedDevice;
-  bool get isConnected => _connectedDevice != null;
+  bool get isConnected => _connectedDevice != null && _connectedDevice!.isConnected;
 
-  // Scan for Marco Hub
-  Stream<List<ScanResult>> scanForHub({Duration timeout = const Duration(seconds: 10)}) {
-    FlutterBluePlus.startScan(
-      withNames: [BleUuids.deviceName],
-      timeout: timeout,
+  bool _matchesMarcoHub(ScanResult r) {
+    final targetName = BleUuids.deviceName.toLowerCase();
+    final targetUuid = BleUuids.serviceMarco.toLowerCase();
+    final platformName = r.device.platformName.toLowerCase();
+    final advName = r.advertisementData.advName.toLowerCase();
+    final hasService = r.advertisementData.serviceUuids.any(
+      (u) => u.toString().toLowerCase() == targetUuid || u.toString().toLowerCase() == 'fa00',
     );
-    return FlutterBluePlus.scanResults;
+    return platformName == targetName || advName == targetName || hasService;
+  }
+
+  Stream<List<ScanResult>> scanForHub({Duration timeout = const Duration(seconds: 12)}) async* {
+    await FlutterBluePlus.adapterState
+        .where((s) => s == BluetoothAdapterState.on)
+        .first
+        .timeout(const Duration(seconds: 6), onTimeout: () => BluetoothAdapterState.unknown);
+
+    await FlutterBluePlus.stopScan();
+    await FlutterBluePlus.startScan(timeout: timeout);
+
+    yield* FlutterBluePlus.scanResults.map(
+      (results) => results.where(_matchesMarcoHub).toList(),
+    );
   }
 
   Future<void> stopScan() async {
     await FlutterBluePlus.stopScan();
   }
 
-  // Connect to Marco Hub & discover GATT characteristics
   Future<bool> connect(BluetoothDevice device) async {
     try {
-      await device.connect(autoConnect: false, timeout: const Duration(seconds: 8));
+      await device.connect(autoConnect: false, timeout: const Duration(seconds: 10));
       _connectedDevice = device;
 
-      // Discover services
+      // Request large MTU on Android (iOS negotiates 517 MTU automatically with ESP32)
+      if (Platform.isAndroid) {
+        try {
+          await device.requestMtu(512);
+        } catch (_) {}
+      }
+
+      await _connStateSub?.cancel();
+      _connStateSub = device.connectionState.listen((s) {
+        if (s == BluetoothConnectionState.disconnected) {
+          _connectedDevice = null;
+        }
+      });
+
       List<BluetoothService> services = await device.discoverServices();
       for (var s in services) {
-        if (s.uuid.toString().toLowerCase() == BleUuids.serviceMarco.toLowerCase()) {
+        final su = s.uuid.toString().toLowerCase();
+        if (su == BleUuids.serviceMarco.toLowerCase() || su == 'fa00') {
           for (var c in s.characteristics) {
-            String u = c.uuid.toString().toLowerCase();
-            if (u == BleUuids.charWifiSsid.toLowerCase()) _charSsid = c;
-            if (u == BleUuids.charWifiPass.toLowerCase()) _charPass = c;
-            if (u == BleUuids.charWifiStatus.toLowerCase()) _charWifiStatus = c;
-            if (u == BleUuids.charDeviceState.toLowerCase()) _charDeviceState = c;
-            if (u == BleUuids.charCommand.toLowerCase()) _charCommand = c;
+            final u = c.uuid.toString().toLowerCase();
+            if (u == BleUuids.charWifiSsid.toLowerCase() || u == 'fa01') _charSsid = c;
+            if (u == BleUuids.charWifiPass.toLowerCase() || u == 'fa02') _charPass = c;
+            if (u == BleUuids.charWifiStatus.toLowerCase() || u == 'fa03') _charWifiStatus = c;
+            if (u == BleUuids.charDeviceState.toLowerCase() || u == 'fa04') _charDeviceState = c;
+            if (u == BleUuids.charCommand.toLowerCase() || u == 'fa05') _charCommand = c;
+            if (u == BleUuids.charWifiScan.toLowerCase() || u == 'fa06') _charWifiScan = c;
           }
         }
       }
 
-      // Enable notifications
       if (_charWifiStatus != null) {
         await _charWifiStatus!.setNotifyValue(true);
       }
       if (_charDeviceState != null) {
         await _charDeviceState!.setNotifyValue(true);
+      }
+      if (_charWifiScan != null) {
+        await _charWifiScan!.setNotifyValue(true);
       }
 
       return true;
@@ -68,15 +101,46 @@ class BleService {
   }
 
   Future<void> disconnect() async {
-    _statusSubscription?.cancel();
-    _stateSubscription?.cancel();
+    await _connStateSub?.cancel();
+    _connStateSub = null;
     if (_connectedDevice != null) {
-      await _connectedDevice!.disconnect();
+      try {
+        await _connectedDevice!.disconnect();
+      } catch (_) {}
       _connectedDevice = null;
     }
   }
 
-  // Send Wi-Fi credentials
+  Future<String?> readDeviceState() async {
+    if (_charDeviceState == null) return null;
+    try {
+      final bytes = await _charDeviceState!.read();
+      if (bytes.isEmpty) return null;
+      return utf8.decode(bytes);
+    } catch (e) {
+      print("BLE readDeviceState error: $e");
+      return null;
+    }
+  }
+
+  Future<void> requestWifiScan() async {
+    await sendCommand(jsonEncode({'action': 'wifi_scan'}));
+  }
+
+  Stream<List<Map<String, dynamic>>> listenWifiScanResults() {
+    if (_charWifiScan == null) return const Stream.empty();
+    return _charWifiScan!.onValueReceived.map((bytes) {
+      try {
+        final decoded = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        final list = decoded['networks'] as List<dynamic>? ?? [];
+        return list.whereType<Map<String, dynamic>>().toList();
+      } catch (e) {
+        print("BLE Wi-Fi scan parse error: $e");
+        return <Map<String, dynamic>>[];
+      }
+    });
+  }
+
   Future<void> sendWifiCredentials(String ssid, String password) async {
     if (_charSsid != null) {
       await _charSsid!.write(utf8.encode(ssid), withoutResponse: false);
@@ -86,7 +150,6 @@ class BleService {
     }
   }
 
-  // Stream Wi-Fi pairing responses from Hub
   Stream<Map<String, dynamic>> listenWifiStatus() {
     if (_charWifiStatus == null) return const Stream.empty();
     return _charWifiStatus!.onValueReceived.map((bytes) {
@@ -94,32 +157,35 @@ class BleService {
         String str = utf8.decode(bytes);
         return jsonDecode(str) as Map<String, dynamic>;
       } catch (e) {
-        return <String, dynamic>{'raw': utf8.decode(bytes)};
+        return <String, dynamic>{'raw': utf8.decode(bytes, allowMalformed: true)};
       }
     });
   }
 
-  // Stream Device State updates from Hub over BLE
   Stream<String> listenDeviceState() {
     if (_charDeviceState == null) return const Stream.empty();
     return _charDeviceState!.onValueReceived.map((bytes) => utf8.decode(bytes));
   }
 
-  // Send real-time state control over BLE (fallback when Wi-Fi is offline)
   Future<bool> sendStateOverBle(String jsonPayload) async {
-    if (_charDeviceState == null) return false;
+    if (_charDeviceState == null || !isConnected) return false;
     try {
-      await _charDeviceState!.write(utf8.encode(jsonPayload), withoutResponse: true);
+      // Use write-with-response for guaranteed delivery of full JSON with 517 MTU
+      await _charDeviceState!.write(utf8.encode(jsonPayload), withoutResponse: false);
       return true;
     } catch (e) {
-      print("Error writing state over BLE: $e");
-      return false;
+      try {
+        await _charDeviceState!.write(utf8.encode(jsonPayload), withoutResponse: true);
+        return true;
+      } catch (e2) {
+        print("Error writing state over BLE: $e2");
+        return false;
+      }
     }
   }
 
-  // Send command (e.g. factory reset)
   Future<void> sendCommand(String commandJson) async {
-    if (_charCommand != null) {
+    if (_charCommand != null && isConnected) {
       await _charCommand!.write(utf8.encode(commandJson), withoutResponse: false);
     }
   }

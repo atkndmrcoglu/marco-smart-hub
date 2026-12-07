@@ -15,10 +15,12 @@ public:
     void startAdvertising();
     void stopAdvertising();
     bool isConnected() const;
+    void setConnected(bool connected);
 
     // Send notifications to connected mobile app
     void notifyWifiStatus(const String& statusJson);
     void notifyDeviceState(const String& stateJson);
+    void notifyWifiScan(const String& scanJson);
 
     // Factory reset
     void clearCredentialsAndReset();
@@ -39,6 +41,7 @@ private:
     BLECharacteristic* _charWifiStatus;
     BLECharacteristic* _charDeviceState;
     BLECharacteristic* _charCommand;
+    BLECharacteristic* _charWifiScan;
 
     String _stagedSsid;
     String _stagedPassword;
