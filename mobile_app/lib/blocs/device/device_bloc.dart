@@ -19,7 +19,9 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceBlocState> {
   StreamSubscription? _wsSubscription;
   StreamSubscription? _bleStateSubscription;
   Timer? _brightnessDebounce;
+  Timer? _colorDebounce;
   Timer? _volumeDebounce;
+  String _lastActiveLedMode = 'solid';
   int _lastLocalLedChangeMs = 0;
   int _lastLocalVolumeChangeMs = 0;
   String? _currentIp;
@@ -169,8 +171,28 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceBlocState> {
 
   Future<void> _onToggleLight(ToggleLightEvent event, Emitter<DeviceBlocState> emit) async {
     final nextState = event.targetState ?? !state.device.light;
-    emit(state.copyWith(device: state.device.copyWith(light: nextState)));
-    await _dispatchControl({'light': nextState}, emit);
+    _lastLocalLedChangeMs = DateTime.now().millisecondsSinceEpoch;
+    if (!nextState) {
+      if (state.device.ledMode != 'off') {
+        _lastActiveLedMode = state.device.ledMode;
+      }
+      emit(state.copyWith(
+        device: state.device.copyWith(light: false, ledMode: 'off'),
+      ));
+      await _dispatchControl({
+        'light': false,
+        'led': {'mode': 'off'},
+      }, emit);
+    } else {
+      final restoreMode = _lastActiveLedMode == 'off' ? 'solid' : _lastActiveLedMode;
+      emit(state.copyWith(
+        device: state.device.copyWith(light: true, ledMode: restoreMode),
+      ));
+      await _dispatchControl({
+        'light': true,
+        'led': {'mode': restoreMode},
+      }, emit);
+    }
   }
 
   Future<void> _onToggleFan(ToggleFanEvent event, Emitter<DeviceBlocState> emit) async {
@@ -199,17 +221,26 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceBlocState> {
     final nextMode = (state.device.ledMode == 'off' || state.device.ledMode == 'rainbow')
         ? 'solid'
         : state.device.ledMode;
+    _lastActiveLedMode = nextMode;
     emit(state.copyWith(
         device: state.device.copyWith(
-            ledR: event.r, ledG: event.g, ledB: event.b, ledMode: nextMode)));
-    await _dispatchControl({
-      'led': {
-        'r': event.r,
-        'g': event.g,
-        'b': event.b,
-        'mode': nextMode,
-      }
-    }, emit);
+            light: true,
+            ledR: event.r,
+            ledG: event.g,
+            ledB: event.b,
+            ledMode: nextMode)));
+    _colorDebounce?.cancel();
+    _colorDebounce = Timer(const Duration(milliseconds: 50), () {
+      _dispatchFast({
+        'light': true,
+        'led': {
+          'r': event.r,
+          'g': event.g,
+          'b': event.b,
+          'mode': nextMode,
+        }
+      });
+    });
   }
 
   Future<void> _onSetLedBrightness(
@@ -228,8 +259,14 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceBlocState> {
 
   Future<void> _onSetLedMode(SetLedModeEvent event, Emitter<DeviceBlocState> emit) async {
     _lastLocalLedChangeMs = DateTime.now().millisecondsSinceEpoch;
-    emit(state.copyWith(device: state.device.copyWith(ledMode: event.mode)));
+    if (event.mode != 'off') {
+      _lastActiveLedMode = event.mode;
+    }
+    emit(state.copyWith(
+        device: state.device.copyWith(
+            light: event.mode != 'off', ledMode: event.mode)));
     await _dispatchControl({
+      'light': event.mode != 'off',
       'led': {
         'mode': event.mode,
       }
@@ -403,6 +440,7 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceBlocState> {
   @override
   Future<void> close() {
     _brightnessDebounce?.cancel();
+    _colorDebounce?.cancel();
     _volumeDebounce?.cancel();
     _wsSubscription?.cancel();
     _bleStateSubscription?.cancel();

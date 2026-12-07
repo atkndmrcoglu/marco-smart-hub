@@ -214,11 +214,7 @@ class DashboardScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 22),
 
-                // 3. Wi-Fi Music & Speaker Streaming Card
-                _buildMusicPlayerCard(context, state),
-                const SizedBox(height: 18),
-
-                // 4. Dual MAX98357A Volume Control
+                // 3. Dual MAX98357A Volume Control
                 SliderTile(
                   title: "Speaker Volume",
                   icon: device.muted ? Icons.volume_off : Icons.volume_up,
@@ -248,9 +244,9 @@ class DashboardScreen extends StatelessWidget {
                     Expanded(
                       child: ToggleCard(
                         title: "Light",
-                        subtitle: "GPIO 2 Relay",
+                        subtitle: "LED & Light Power",
                         icon: Icons.lightbulb_outline,
-                        isOn: device.light,
+                        isOn: device.light && device.ledMode != 'off',
                         activeColor: MarcoTheme.accentAmber,
                         onToggle: (val) {
                           context
@@ -569,18 +565,22 @@ class DashboardScreen extends StatelessWidget {
 
   Widget _buildLedControlCard(BuildContext context, DeviceBlocState state) {
     final device = state.device;
+    final currentColor = Color.fromRGBO(device.ledR, device.ledG, device.ledB, 1.0);
+    final currentHsv = HSVColor.fromColor(currentColor);
+    final modes = ['solid', 'breathing', 'chase', 'rainbow', 'pulse'];
 
-    final presetColors = [
-      {'name': 'Cyan', 'color': const Color(0xFF00F2FE), 'r': 0, 'g': 242, 'b': 254},
-      {'name': 'Blue', 'color': const Color(0xFF0072FF), 'r': 0, 'g': 100, 'b': 255},
-      {'name': 'Amber', 'color': const Color(0xFFFFB347), 'r': 255, 'g': 179, 'b': 71},
-      {'name': 'Emerald', 'color': const Color(0xFF00E676), 'r': 0, 'g': 255, 'b': 60},
-      {'name': 'Purple', 'color': const Color(0xFF9300D3), 'r': 147, 'g': 0, 'b': 211},
-      {'name': 'Red', 'color': const Color(0xFFFF3366), 'r': 255, 'g': 0, 'b': 0},
-      {'name': 'Warm White', 'color': const Color(0xFFFFE6B4), 'r': 255, 'g': 230, 'b': 180},
-    ];
-
-    final modes = ['solid', 'breathing', 'chase', 'rainbow', 'pulse', 'off'];
+    void updateColorFromOffset(double dx, double width) {
+      if (width <= 0) return;
+      final t = (dx / width).clamp(0.0, 1.0);
+      final picked = HSVColor.fromAHSV(1.0, t * 360.0, 1.0, 1.0).toColor();
+      context.read<DeviceBloc>().add(
+            SetLedColorEvent(
+              r: (picked.r * 255.0).round() & 0xFF,
+              g: (picked.g * 255.0).round() & 0xFF,
+              b: (picked.b * 255.0).round() & 0xFF,
+            ),
+          );
+    }
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -611,66 +611,89 @@ class DashboardScreen extends StatelessWidget {
                 ],
               ),
               Container(
-                width: 22,
-                height: 22,
+                width: 24,
+                height: 24,
                 decoration: BoxDecoration(
-                  color: Color.fromRGBO(
-                      device.ledR, device.ledG, device.ledB, 1.0),
+                  color: currentColor,
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.white, width: 2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: currentColor.withOpacity(0.55),
+                      blurRadius: 8,
+                      spreadRadius: 1,
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
           const SizedBox(height: 16),
 
-          SizedBox(
-            height: 42,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: presetColors.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 12),
-              itemBuilder: (context, idx) {
-                final p = presetColors[idx];
-                final col = p['color'] as Color;
-                final isSelected = (device.ledR == p['r'] &&
-                    device.ledG == p['g'] &&
-                    device.ledB == p['b']);
-
-                return GestureDetector(
-                  onTap: () {
-                    context.read<DeviceBloc>().add(
-                          SetLedColorEvent(
-                            r: p['r'] as int,
-                            g: p['g'] as int,
-                            b: p['b'] as int,
+          // Smooth Interactive Full-Spectrum Color Palette
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final thumbX = (currentHsv.hue / 360.0).clamp(0.0, 1.0) * width;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) => updateColorFromOffset(d.localPosition.dx, width),
+                onHorizontalDragStart: (d) =>
+                    updateColorFromOffset(d.localPosition.dx, width),
+                onHorizontalDragUpdate: (d) =>
+                    updateColorFromOffset(d.localPosition.dx, width),
+                child: SizedBox(
+                  height: 44,
+                  width: width,
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [
+                      Container(
+                        height: 28,
+                        width: width,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                              color: Colors.white.withOpacity(0.18), width: 1),
+                          gradient: const LinearGradient(
+                            colors: [
+                              Color(0xFFFF0000),
+                              Color(0xFFFF7F00),
+                              Color(0xFFFFFF00),
+                              Color(0xFF00FF00),
+                              Color(0xFF00FFFF),
+                              Color(0xFF0000FF),
+                              Color(0xFF8B00FF),
+                              Color(0xFFFF00FF),
+                              Color(0xFFFF0000),
+                            ],
                           ),
-                        );
-                  },
-                  child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: col,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isSelected ? Colors.white : Colors.transparent,
-                        width: isSelected ? 3 : 1,
+                        ),
                       ),
-                      boxShadow: isSelected
-                          ? [
+                      Positioned(
+                        left: (thumbX - 16).clamp(0.0, width - 32),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: currentColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 3),
+                            boxShadow: [
                               BoxShadow(
-                                color: col.withOpacity(0.6),
-                                blurRadius: 10,
-                                spreadRadius: 2,
-                              )
-                            ]
-                          : [],
-                    ),
+                                color: Colors.black.withOpacity(0.45),
+                                blurRadius: 6,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                );
-              },
-            ),
+                ),
+              );
+            },
           ),
           const SizedBox(height: 18),
 

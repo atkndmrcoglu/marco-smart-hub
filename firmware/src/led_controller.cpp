@@ -279,10 +279,9 @@ void LedController::renderCustom(uint32_t frame) {
         }
 
         case LedAnimationMode::RAINBOW: {
-            uint8_t hue = (frame * 2) & 0xFF;
-            for (int i = 0; i < LED_COUNT; i++) {
-                _leds[i] = CHSV(hue + (i * 256 / LED_COUNT), 240, 255);
-            }
+            // Full-spectrum 7-color rainbow (Red, Orange, Yellow, Green, Cyan, Blue, Violet)
+            uint8_t baseHue = (frame * 2) & 0xFF;
+            fill_rainbow(_leds, LED_COUNT, baseHue, 256 / LED_COUNT);
             break;
         }
 
